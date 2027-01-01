@@ -2,7 +2,7 @@
 
 This project compares six classification models for predicting whether a breast tumor is benign or malignant, using the Wisconsin Diagnostic Breast Cancer data. The analysis was done in R.
 
-This was completed as a course project for STA 545 at the University at Buffalo.
+This was completed as a course project for STA 545 in Fall 2025 at the University at Buffalo.
 
 ## Data
 
