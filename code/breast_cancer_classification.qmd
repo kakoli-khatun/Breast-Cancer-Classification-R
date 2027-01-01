@@ -1,0 +1,453 @@
+---
+title: "A Comparative Study of Linear and Tree-Based Classification Models for Breast Cancer Diagnosis"
+author: "Kakoli Khatun"
+date: "`r Sys.Date()`"
+format: pdf
+---
+```{r}
+
+# Required packages
+library(tidyverse)
+library(caret)
+library(glmnet) 
+library(rpart)
+library(rpart.plot)
+library(randomForest)
+library(boot)
+library(GGally) 
+library(corrplot)
+library(dplyr)
+library(patchwork)
+library(ggplot2)
+
+# data reading
+wbc <- read.csv("data/wbc.csv")
+# Remove any column that is all NA although I know WBC does not have 
+# any missing
+wbc <- wbc[, colSums(is.na(wbc)) < nrow(wbc)]
+names(wbc)
+head(wbc)
+wbc <- wbc %>% select(-id)
+tail(wbc)
+wbc$diagnosis <- factor(wbc$diagnosis, levels = c("B", "M"))
+dim(wbc)
+str(wbc)
+table(wbc$diagnosis)
+summary(wbc)
+# Exploratory data Analysis
+set.seed(123)
+index <- sample(1:nrow(wbc), 0.7 * nrow(wbc))
+train <- wbc[index, ]
+test  <- wbc[-index, ]
+dim(train)
+dim(test)
+corr_mat <- cor(wbc[, -1])
+corr_mat[1:6, 1:6]
+
+corrplot(corr_mat,
+         method = "color",
+         tl.col = "black",
+         tl.cex = 0.6,
+         tl.srt = 45)
+
+#Density plots
+p1 <- ggplot(wbc, aes(x = concave.points_mean, fill = diagnosis)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("#1f77b4", "#d62728")) +
+  labs(
+    title = "Concave Points (Mean)",
+    x = "Concave Points (Mean)",
+    y = "Density"
+  ) +
+  theme_minimal(base_size = 12)
+
+p2 <- ggplot(wbc, aes(x = concavity_mean, fill = diagnosis)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("#1f77b4", "#d62728")) +
+  labs(
+    title = "Concavity (Mean)",
+    x = "Concavity (Mean)",
+    y = "Density"
+  ) +
+  theme_minimal(base_size = 12)
+
+p3 <- ggplot(wbc, aes(x = radius_mean, fill = diagnosis)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("#1f77b4", "#d62728")) +
+  labs(
+    title = "Radius (Mean)",
+    x = "Radius (Mean)",
+    y = "Density"
+  ) +
+  theme_minimal(base_size = 12)
+
+p4 <- ggplot(wbc, aes(x = perimeter_worst, fill = diagnosis)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("#1f77b4", "#d62728")) +
+  labs(
+    title = "Perimeter (Worst)",
+    x = "Perimeter (Worst)",
+    y = "Density"
+  ) +
+  theme_minimal(base_size = 12)
+
+# Displaying all the plots together
+(p1 | p2) /
+  (p3 | p4)
+
+##Logistic Regression (with scaling)
+train_x_glm <- scale(train[, -1])
+test_x_glm  <- scale(test[, -1])
+train_y_glm <- train$diagnosis
+test_y_glm  <- test$diagnosis
+glm.fit <- glm(
+  train_y_glm ~ .,
+  data = data.frame(train_y_glm, train_x_glm),
+  family = binomial
+)
+glm.prob <- predict(glm.fit, newdata = data.frame(test_x_glm), type = "response")
+glm.pred <- ifelse(glm.prob > 0.5, "M", "B")
+glm.pred <- factor(glm.pred, levels = c("B","M"))
+table(glm.pred, test_y_glm)
+glm_acc <- mean(glm.pred == test_y_glm)
+glm_mis <- 1 - glm_acc
+glm_mis
+glm_acc
+summary(glm.fit)
+### Ridge
+x_train <- model.matrix(diagnosis ~ ., data = train)[, -1] 
+x_test  <- model.matrix(diagnosis ~ ., data = test)[, -1]
+y_train <- train$diagnosis
+y_test  <- test$diagnosis
+set.seed(123)
+ridge_cv <- cv.glmnet(
+  x_train, y_train,
+  family = "binomial",
+  alpha = 0,
+  nfolds = 10
+)
+best_lambda_ridge <- ridge_cv$lambda.min
+best_lambda_ridge
+
+# Predict
+ridge_prob <- predict(ridge_cv, newx = x_test, s = best_lambda_ridge, type = "response")
+ridge_pred <- ifelse(ridge_prob > 0.5, "M", "B")
+ridge_pred <- factor(ridge_pred, levels = c("B", "M"))
+table(Predicted = ridge_pred, Actual = test$diagnosis)
+ridge_acc <- mean(ridge_pred == test$diagnosis)
+ridge_mis <- 1 - ridge_acc
+ridge_acc
+ridge_mis
+### Lasso
+set.seed(123)
+lasso_cv <- cv.glmnet(
+  x_train, y_train,
+  family = "binomial",
+  alpha = 1,  
+  nfolds = 10
+)
+
+best_lambda_lasso <- lasso_cv$lambda.min
+best_lambda_lasso
+
+# Predict
+lasso_prob <- predict(lasso_cv, newx = x_test, s = best_lambda_lasso, type = "response")
+lasso_pred <- ifelse(lasso_prob > 0.5, "M", "B")
+lasso_pred <- factor(lasso_pred, levels = c("B", "M"))
+
+table(Predicted = lasso_pred, Actual = test$diagnosis)
+lasso_acc <- mean(lasso_pred == test$diagnosis)
+lasso_mis <- 1 - lasso_acc
+lasso_acc
+lasso_mis
+### lasso coefficients
+lasso_coef <- coef(lasso_cv, s = best_lambda_lasso)
+active_vars <- rownames(lasso_coef)[lasso_coef[,1] != 0]
+active_vars <- active_vars[active_vars != "(Intercept)"]
+active_vars
+formula_lasso <- as.formula(paste("diagnosis ~", paste(active_vars, collapse = " + ")))
+lasso_logistic <- glm(formula_lasso, data = train, family = binomial)
+summary(lasso_logistic)
+### decision tree
+set.seed(123)
+tree_model <- rpart(
+  diagnosis ~ .,
+  data = train,
+  method = "class",
+  control = rpart.control(cp = 0.01)
+)
+rpart.plot(
+  tree_model,
+  type = 2,
+  extra = 104,
+  fallen.leaves = TRUE,
+  under = TRUE,
+  main = "Decision Tree for Breast Cancer Classification"
+)
+tree_pred <- predict(tree_model, newdata = test, type = "class")
+
+# Accuracy and misclassification
+tree_acc <- mean(tree_pred == test$diagnosis)
+tree_mis <- 1 - tree_acc
+
+tree_acc
+tree_mis
+
+table(Predicted = tree_pred, Actual = test$diagnosis)
+# cross validation
+printcp(tree_model) 
+plotcp(tree_model)      
+best_cp <- tree_model$cptable[which.min(tree_model$cptable[,"xerror"]), "CP"]
+pruned_tree <- prune(tree_model, cp = best_cp)
+rpart.plot(
+  pruned_tree,
+  type = 2,
+  extra = 104,
+  fallen.leaves = TRUE,
+  under = TRUE,
+  main = "Pruned Decision Tree for Breast Cancer Classification"
+)
+pruned_pred <- predict(pruned_tree, newdata = test, type = "class")
+
+pruned_acc <- mean(pruned_pred == test$diagnosis)
+pruned_mis <- 1 - pruned_acc
+
+pruned_acc
+pruned_mis
+
+table(Predicted = pruned_pred, Actual = test$diagnosis)
+## Random Forest
+train$diagnosis <- factor(train$diagnosis, levels = c("B", "M"))
+test$diagnosis  <- factor(test$diagnosis,  levels = c("B", "M"))
+
+set.seed(123)
+
+rf_model <- randomForest(
+  diagnosis ~ .,
+  data = train,
+  ntree = 500,
+  mtry = sqrt(ncol(train) - 1), 
+  importance = TRUE
+)
+
+rf_model
+rf_pred <- predict(rf_model, newdata = test, type = "class")
+table(Predicted = rf_pred, Actual = test$diagnosis)
+rf_acc <- mean(rf_pred == test$diagnosis)
+rf_mis <- 1 - rf_acc
+rf_acc
+rf_mis
+
+# important variable 
+imp <- importance(rf_model)
+imp_df <- data.frame(
+  Feature = rownames(imp),
+  Importance = imp[, "MeanDecreaseGini"]
+)
+
+# Sorting
+imp_df <- imp_df %>% arrange(desc(Importance))
+# Plot
+ggplot(imp_df, aes(x = reorder(Feature, Importance), y = Importance)) +
+  geom_col(fill = "#1f77b4") +
+  coord_flip() +
+  labs(
+    title = "Random Forest Variable Importance (Mean Decrease Gini)",
+    x = "Feature",
+    y = "Importance"
+  ) +
+  theme_minimal(base_size = 11)
+### PCA and logistic
+train_x <- scale(train[, -1])
+test_x  <- scale(test[, -1])
+train_y <- train$diagnosis
+test_y  <- test$diagnosis
+pca_model <- prcomp(train_x, center = TRUE, scale. = TRUE)
+summary(pca_model)
+####
+num_pc <- 10
+train_pca <- pca_model$x[, 1:num_pc]
+test_pca  <- predict(pca_model, newdata = test_x)[, 1:num_pc]
+### Logistic regression on the PCs
+pca_glm <- glm(train_y ~ ., 
+               data = data.frame(train_y, train_pca),
+               family = binomial)
+
+### Predictions
+pca_prob <- predict(pca_glm, newdata = data.frame(test_pca), type = "response")
+pca_pred <- ifelse(pca_prob > 0.5, "M", "B")
+pca_pred <- factor(pca_pred, levels = c("B","M"))
+
+### Accuracy + Misclassification
+pca_acc <- mean(pca_pred == test_y)
+pca_mis <- 1 - pca_acc
+pca_acc
+pca_mis
+### Comparison
+results <- data.frame(
+  Model = c(
+    "Logistic (Full)",
+    "Ridge",
+    "Lasso",
+    "Pruned Tree",
+    "Random Forest",
+    "PCA + Logistic"
+  ),
+  Accuracy = c(
+    glm_acc,
+    ridge_acc,
+    lasso_acc,
+    pruned_acc,
+    rf_acc,
+    pca_acc
+  ),
+  Misclassification = c(
+    glm_mis,
+    ridge_mis,
+    lasso_mis,
+    pruned_mis,
+    rf_mis,
+    pca_mis
+  )
+)
+results
+### Bootstrap
+## 1) Logistic regression
+boot_glm_fun <- function(data, indices) {
+  d <- data[indices, ]
+  prob <- predict(glm.fit, newdata = d, type = "response")
+  pred <- ifelse(prob > 0.5, "M", "B")
+  pred <- factor(pred, levels = c("B","M"))
+  mean(pred != d$diagnosis)
+}
+
+set.seed(123)
+boot_glm <- boot(test, statistic = boot_glm_fun, R = 1000)
+glm_boot_err <- boot_glm$t0
+glm_boot_se  <- sd(boot_glm$t)
+
+## 2) Ridge
+boot_ridge_fun <- function(data, indices) {
+  d <- data[indices, ]
+  x_new <- model.matrix(diagnosis ~ ., data = d)[, -1]
+  prob  <- predict(ridge_cv, newx = x_new,
+                   s = best_lambda_ridge, type = "response")
+  pred  <- ifelse(prob > 0.5, "M", "B")
+  pred  <- factor(pred, levels = c("B","M"))
+  mean(pred != d$diagnosis)
+}
+
+set.seed(123)
+boot_ridge <- boot(test, statistic = boot_ridge_fun, R = 1000)
+ridge_boot_err <- boot_ridge$t0
+ridge_boot_se  <- sd(boot_ridge$t)
+
+## 3) Lasso
+boot_lasso_fun <- function(data, indices) {
+  d <- data[indices, ]
+  x_new <- model.matrix(diagnosis ~ ., data = d)[, -1]
+  prob  <- predict(lasso_cv, newx = x_new,
+                   s = best_lambda_lasso, type = "response")
+  pred  <- ifelse(prob > 0.5, "M", "B")
+  pred  <- factor(pred, levels = c("B","M"))
+  mean(pred != d$diagnosis)
+}
+
+set.seed(123)
+boot_lasso <- boot(test, statistic = boot_lasso_fun, R = 1000)
+lasso_boot_err <- boot_lasso$t0
+lasso_boot_se  <- sd(boot_lasso$t)
+
+## 4) Decision Tree (pruned)
+boot_tree_fun <- function(data, indices) {
+  d <- data[indices, ]
+  pred <- predict(pruned_tree, newdata = d, type = "class")
+  mean(pred != d$diagnosis)
+}
+
+set.seed(123)
+boot_tree <- boot(test, statistic = boot_tree_fun, R = 1000)
+tree_boot_err <- boot_tree$t0
+tree_boot_se  <- sd(boot_tree$t)
+
+## 5) Random Forest
+boot_rf_fun <- function(data, indices) {
+  d <- data[indices, ]
+  pred <- predict(rf_model, newdata = d, type = "class")
+  mean(pred != d$diagnosis)
+}
+
+set.seed(123)
+boot_rf <- boot(test, statistic = boot_rf_fun, R = 1000)
+rf_boot_err <- boot_rf$t0
+rf_boot_se  <- sd(boot_rf$t)
+
+## 6) PCA + Logistic
+boot_pca_fun <- function(data, indices) {
+  d <- data[indices, ]
+  x_new   <- scale(d[, -1])
+  pcs_new <- predict(pca_model, newdata = x_new)[, 1:num_pc, drop = FALSE]
+  
+  prob <- predict(pca_glm, newdata = data.frame(pcs_new), type = "response")
+  pred <- ifelse(prob > 0.5, "M", "B")
+  pred <- factor(pred, levels = c("B", "M"))
+  mean(pred != d$diagnosis)
+}
+
+set.seed(123)
+boot_pca <- boot(test, statistic = boot_pca_fun, R = 1000)
+pca_boot_err <- boot_pca$t0
+pca_boot_se  <- sd(boot_pca$t)
+
+# Bootstrap Results
+boot_results <- data.frame(
+  Model = c("Logistic (Full)",
+            "Ridge",
+            "Lasso",
+            "Pruned Tree",
+            "Random Forest",
+            "PCA + Logistic"),
+  Misclassification = c(glm_boot_err,
+                        ridge_boot_err,
+                        lasso_boot_err,
+                        tree_boot_err,
+                        rf_boot_err,
+                        pca_boot_err),
+  SE = c(glm_boot_se,
+         ridge_boot_se,
+         lasso_boot_se,
+         tree_boot_se,
+         rf_boot_se,
+         pca_boot_se)
+)
+
+boot_results
+
+## plots
+custom_colors <- c(
+  "Logistic (Full)" = "#1f77b4",
+  "Ridge"           = "#ff7f0e",
+  "Lasso"           = "#2ca02c",
+  "Pruned Tree"     = "#d62728",
+  "Random Forest"   = "#9467bd",
+  "PCA + Logistic"  = "#8c564b"
+)
+
+ggplot(boot_results, aes(x = Model, y = Misclassification, color = Model)) +
+  geom_point(size = 4, show.legend = FALSE) +
+  geom_errorbar(aes(ymin = Misclassification - SE,
+                    ymax = Misclassification + SE),
+                width = 0.18,
+                linewidth = 1) +
+  scale_color_manual(values = custom_colors) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 20, hjust = 1, face = "bold"),
+    plot.title  = element_text(face = "bold", size = 16)
+  ) +
+  labs(
+    title = "Bootstrap Misclassification Error with Error Bars",
+    y = "Misclassification Rate",
+    x = ""
+  )
+```
